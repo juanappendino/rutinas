@@ -1,8 +1,9 @@
 // Pantalla "Sesión completa": duración, series, ejercicio más pesado y nuevos récords.
-import { h, fmt1, longDayLabel, haptic } from "../util.js";
-import { eyebrow, numeral } from "../ui.js";
+import { h, fmtKg, mmss, longDayLabel, haptic } from "../util.js";
+import { eyebrow, numeral, toast } from "../ui.js";
 import { icon } from "../icons.js";
-import { toast } from "../ui.js";
+
+const prLabel = (pr) => (pr.unit === "time" ? mmss(pr.value) : pr.unit === "reps" ? `${pr.value} reps` : `${fmtKg(pr.value)} kg`);
 
 export function showSessionComplete(summary) {
   let step = 0;
@@ -22,13 +23,12 @@ export function showSessionComplete(summary) {
   if (summary.heaviest) {
     stats.append(reveal(h("div", { class: "heavy" },
       h("div", {}, eyebrow("Más pesado", "dim"), h("div", { class: "n", text: summary.heaviest.name })),
-      h("div", { class: "k" }, fmt1(summary.heaviest.kg), h("span", { text: "KG" }))), 0.3));
+      h("div", { class: "k" }, fmtKg(summary.heaviest.kg), h("span", { text: "KG" }))), 0.3));
   }
   if (summary.newPRs.length) {
     stats.append(reveal(h("div", { class: "prs" },
       h("div", { class: "h" }, icon("star", 11), eyebrow(summary.newPRs.length === 1 ? "Nuevo PR" : `${summary.newPRs.length} nuevos PRs`, "accent")),
-      h("ul", {}, ...summary.newPRs.map((pr) => h("li", {}, h("span", { text: pr.name }),
-        pr.name.includes(" · ") ? null : h("b", {}, fmt1(pr.kg), h("small", { text: " KG" })))))), 0.36));
+      h("ul", {}, ...summary.newPRs.map((pr) => h("li", {}, h("span", { text: pr.name }), h("b", { text: prLabel(pr).toUpperCase() }))))), 0.36));
   }
 
   const overlay = h("div", { class: "complete", role: "dialog", "aria-modal": "true", "aria-label": "Sesión completa" },
@@ -48,8 +48,8 @@ export function summaryText(summary) {
   if (summary.durationMinutes > 0) stats.push(`${summary.durationMinutes} min`);
   stats.push(`${summary.totalSets} series`);
   lines.push(stats.join(" · "));
-  if (summary.heaviest) lines.push(`Más pesado: ${summary.heaviest.name} ${fmt1(summary.heaviest.kg)} kg`);
-  for (const pr of summary.newPRs) lines.push(`🏆 ${pr.name}${pr.name.includes(" · ") ? "" : ` ${fmt1(pr.kg)} kg`}`);
+  if (summary.heaviest) lines.push(`Más pesado: ${summary.heaviest.name} ${fmtKg(summary.heaviest.kg)} kg`);
+  for (const pr of summary.newPRs) lines.push(`🏆 ${pr.name} ${prLabel(pr)}`);
   return lines.join("\n");
 }
 

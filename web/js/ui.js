@@ -151,8 +151,16 @@ export function sheetHeader(title, close, { eyebrowText = null, tight = false } 
  */
 export function openAlert({ title, message = "", buttons, input = null }) {
   const wrap = h("div", { class: "alert-wrap", role: "alertdialog", "aria-modal": "true" });
-  let field = null;
-  const close = () => { wrap.classList.remove("in"); setTimeout(() => wrap.remove(), reduceMotion() ? 0 : 200); };
+  let field = null, closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    stack.splice(stack.indexOf(entry), 1);
+    wrap.classList.remove("in");
+    setTimeout(() => wrap.remove(), reduceMotion() ? 0 : 200);
+  };
+  const entry = { close };   // en la misma pila que las hojas: Escape y cambiar de pantalla la cierran primero
+  stack.push(entry);
   const msg = h("div", { class: "msg" }, h("h2", { text: title }), message ? h("p", { text: message }) : null);
   if (input) {
     field = h("input", { class: "field", type: "text", placeholder: input.placeholder ?? "", value: input.value ?? "", autocomplete: "off", autocapitalize: "sentences" });

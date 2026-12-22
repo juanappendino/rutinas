@@ -12,6 +12,7 @@ const KEY = "rutinas:espacio";
 export const CODE = /^[A-Za-z0-9_-]{22,64}$/;
 const POLL_MS = 45_000;
 const PUSH_MS = 3_000;
+const TIMEOUT_MS = 20_000;   // con mala señal un pedido puede quedar colgado y trabaría la sincronización hasta recargar
 const LIBRARY = new Set(EXERCISE_LIBRARY.map((t) => t.name.toLowerCase()));
 
 let code = (() => { const c = storage.get(KEY); return c && CODE.test(c) ? c : ""; })();
@@ -48,7 +49,7 @@ export function toDoc(s = state) {
   for (const x of completedHistory(s.history)) doc.sessions[x.id] = x;
   for (const t of s.exerciseCatalog) if (!LIBRARY.has(t.name.toLowerCase())) doc.templates[t.id] = t;
   doc.rest = { v: s.restDuration, t: s.restAt ?? 0 };
-  doc.order = { ids: s.routines.map((r) => r.id), t: s.orderAt ?? 0 };
+  if (s.orderAt) doc.order = { ids: s.routines.map((r) => r.id), t: s.orderAt };
   doc.bajas = structuredClone(s.bajas);
   return sanitizeDoc(doc);   // siempre en la misma forma que la que devuelve el servidor: si no, se vería "distinto" para siempre
 }
@@ -77,7 +78,8 @@ const snapshot = () => JSON.stringify(toDoc());
 /** Aplica el documento del servidor sobre lo local (sin pisar lo que se editó mientras se esperaba la respuesta). */
 function apply(remote, extra = {}, local = toDoc()) {
   const merged = mergeDocs(local, remote);
-  applyRemote({ ...patchFromDoc(merged), ...extra });
+  // Si no trae nada nuevo no se toca el estado: redibujar la pantalla molesta a quien está escribiendo
+  if (Object.keys(extra).length || !sameDoc(merged, local)) applyRemote({ ...patchFromDoc(merged), ...extra });
   lastLocal = snapshot();
   if (!sameDoc(merged, remote)) dirty = true;   // lo local trae algo que el servidor no tiene
 }
@@ -86,7 +88,7 @@ function apply(remote, extra = {}, local = toDoc()) {
 
 async function api(method, body = null, query = "", spaceCode = code) {
   const r = await fetch(`api/e/${spaceCode}${query}`, {
-    method, cache: "no-store",
+    method, cache: "no-store", signal: AbortSignal.timeout?.(TIMEOUT_MS),
     headers: body ? { "content-type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -123,7 +125,8 @@ export function syncNow() {
       setInfo({ phase: "ok", last: Date.now() });
     } catch (err) {
       dirty = true;                                         // se reintenta en el próximo ciclo
-      setInfo({ phase: "error", error: err.message });
+      const offline = err.name === "TimeoutError" || err.name === "AbortError" || err instanceof TypeError;   // fetch da TypeError si no hay red
+      setInfo({ phase: "error", error: offline ? "sin conexión o con muy poca señal" : err.message });
     } finally {
       running = null;
       if (again && chain < 3) { again = false; chain++; syncNow(); }

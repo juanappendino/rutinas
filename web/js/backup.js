@@ -1,7 +1,7 @@
 // Copia de seguridad: exportar/importar todos los datos (JSON) y el historial en CSV.
 // El JSON usa los mismos campos que los modelos Codable de la app iOS (ver BackupExport.swift), con fechas ISO 8601.
 import { firstInt, uuid } from "./util.js";
-import { allExercises, completedHistory, findRoutine, routineName } from "./logic.js";
+import { allExercises, completedHistory, routineName, sessionGroups, sessionName } from "./logic.js";
 
 const APP = "rutinas";
 const REFERENCE_DATE_SECONDS = 978_307_200;   // 2001-01-01: la fecha de referencia del JSONEncoder de Swift
@@ -73,9 +73,20 @@ export function normalizeRoutine(r) {
   };
 }
 
+const SET_FIELDS = ["kg", "reps", "secs", "km"];
+const mapSet = (v) => Object.fromEntries(SET_FIELDS.filter((k) => num(v?.[k], null) != null).map((k) => [k, v[k]]));
+const mapSets = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([i]) => /^\d{1,3}$/.test(i)).map(([i, x]) => [i, mapSet(x)])) : {});
+
 export function normalizeSession(s) {
   const date = parseDate(s?.date, Date.now());
+  // Campos de la web que la app iOS no tiene: solo aparecen si vinieron
+  const own = {};
+  if (typeof s?.routineID === "string" && s.routineID) own.routineID = upper(s.routineID).slice(0, 80);
+  if (typeof s?.routineName === "string" && s.routineName) own.routineName = s.routineName.slice(0, 200);
+  if (s?.names && typeof s.names === "object") own.names = mapKeys(s.names, (v) => ({ name: str(v?.name, "Ejercicio").slice(0, 200), group: str(v?.group, "GRUPO").slice(0, 80) }));
+  if (s?.setsLog && typeof s.setsLog === "object") own.setsLog = mapKeys(s.setsLog, mapSets);
   return {
+    ...own,
     t: num(s?.t, 0),
     id: s?.id ? upper(s.id) : uuid(),
     date,
@@ -143,16 +154,14 @@ const ymd = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${Strin
 export function toCSV(state) {
   const lines = [CSV_HEADER];
   for (const session of completedHistory(state.history)) {
-    const routine = findRoutine(state.routines, session);
-    if (!routine) continue;
-    for (const group of routine.muscleGroups) {
+    for (const group of sessionGroups(state.routines, session)) {
       for (const ex of group.exercises) {
         const sets = session.completedSetsLog[ex.id]?.length ?? 0;
         if (sets === 0) continue;
         const reps = session.repsLog[ex.id] ?? "";
         const kg = session.weightLog[ex.id] != null ? session.weightLog[ex.id].toFixed(1) : "";
         const time = session.timeLog[ex.id] != null ? Math.round(session.timeLog[ex.id]) : "";
-        lines.push([ymd(session.date), routineName(routine), group.name, ex.name.replaceAll(",", ";"), sets, reps, kg, time].join(","));
+        lines.push([ymd(session.date), sessionName(state.routines, session).replaceAll(",", ";"), group.name.replaceAll(",", ";"), ex.name.replaceAll(",", ";"), sets, reps, kg, time].join(","));
       }
     }
   }

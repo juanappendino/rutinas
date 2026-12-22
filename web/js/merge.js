@@ -53,7 +53,18 @@ const norm = (t) => String(t).normalize("NFD").replace(/\p{M}/gu, "").toLowerCas
 /** Dos rutinas con distinto id pero igual nombre, día y ejercicios son la misma (p. ej. la plantilla sembrada en dos dispositivos). */
 const signature = (r) => `${norm(routineName(r))}|${r.dayNumber}|${allExercises(r).map((e) => norm(e.name)).join(",")}`;
 
-/** Une dos documentos. Es idempotente y da el mismo resultado sin importar el orden (salvo empates, que se resuelven por id). */
+/**
+ * Gana la edición más reciente. Si empatan con distinto contenido se elige siempre la misma (por contenido, no por quién la trae):
+ * si cada lado se quedara con la suya, se verían distintos para siempre y sincronizarían sin parar.
+ */
+function newest(x, y) {
+  if (!x || y.t > x.t) return y;
+  if (y.t < x.t) return x;
+  const [cx, cy] = [JSON.stringify(canonical(x)), JSON.stringify(canonical(y))];
+  return cy.length > cx.length || (cy.length === cx.length && cy > cx) ? y : x;
+}
+
+/** Une dos documentos. Es idempotente y da el mismo resultado sin importar el orden. */
 export function mergeDocs(a, b, now = Date.now()) {
   const out = emptyDoc();
 
@@ -65,10 +76,7 @@ export function mergeDocs(a, b, now = Date.now()) {
 
   for (const kind of ["routines", "templates"]) {
     const items = { ...a[kind] };
-    for (const [id, item] of Object.entries(b[kind])) {
-      const mine = items[id];
-      if (!mine || item.t > mine.t) items[id] = item;
-    }
+    for (const [id, item] of Object.entries(b[kind])) items[id] = newest(items[id], item);
     for (const [id, item] of Object.entries(items)) {
       const baja = out.bajas[kind][id];
       if (baja == null) continue;
@@ -79,12 +87,13 @@ export function mergeDocs(a, b, now = Date.now()) {
   }
 
   const sessions = { ...a.sessions };
-  for (const [id, item] of Object.entries(b.sessions)) if (!sessions[id] || item.t > sessions[id].t) sessions[id] = item;   // se pueden corregir: gana la última edición
+  for (const [id, item] of Object.entries(b.sessions)) sessions[id] = newest(sessions[id], item);   // se pueden corregir: gana la última edición
   for (const id of Object.keys(out.bajas.sessions)) delete sessions[id];
   out.sessions = sessions;
 
-  out.rest = b.rest.t > a.rest.t ? b.rest : a.rest;
-  out.order = b.order.t > a.order.t ? b.order : a.order;
+  out.rest = newest(a.rest, b.rest);
+  out.order = newest(a.order, b.order);
+  if (!out.order.t) out.order = { ids: [], t: 0 };   // nadie ordenó nunca: el orden de cada dispositivo es solo suyo
 
   dedupeRoutines(out, now);
   fixDayCollisions(out, now);

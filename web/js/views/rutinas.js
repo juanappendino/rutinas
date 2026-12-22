@@ -3,7 +3,7 @@ import { h, trim1, uuid } from "../util.js";
 import { icon } from "../icons.js";
 import { numeral, pageHeader, iconBtn, openSheet, sheetHeader, menuSheet, confirmAlert, openAlert, eyebrow, rule, toast } from "../ui.js";
 import {
-  state, toggleArchive, deleteRoutine, reorderActiveRoutines, addRoutine, routineFromTemplates, makeTemplate, addExerciseTemplate, routineFromFavorites,
+  state, toggleArchive, deleteRoutine, overrideNextRoutine, reorderActiveRoutines, addRoutine, routineFromTemplates, makeTemplate, addExerciseTemplate, routineFromFavorites,
 } from "../store.js";
 import { addHomeRoutine } from "../casa.js";
 import { activeRoutines, allExercises, favoriteExercises, routineName, todayRoutine } from "../logic.js";
@@ -88,7 +88,9 @@ function openFavoritesSheet(favorites, onCreate) {
 }
 
 export function openRowMenu(r) {
+  const canStart = !r.isArchived && !state.activeSession && allExercises(r).length > 0;
   menuSheet(routineName(r), [
+    ...(canStart ? [{ label: "Hacer esta hoy", icon: "hoy", action: () => { overrideNextRoutine(r); location.hash = "#/hoy"; } }] : []),
     { label: r.isArchived ? "Activar" : "Archivar", icon: r.isArchived ? "undo" : "archive", action: () => toggleArchive(r) },
     { label: "Eliminar rutina", icon: "trash", destructive: true, action: () => confirmAlert({
       title: `¿Eliminar «${routineName(r)}»?`, message: "El historial de sesiones se conserva.", confirmLabel: "Eliminar", destructive: true, onConfirm: () => deleteRoutine(r),
@@ -128,27 +130,35 @@ function openReorder() {
 
 // ---- Alta de ejercicios y rutinas
 
-/** Hoja "Nuevo ejercicio": nombre, series y repeticiones. `onAdd(name, sets, reps)`. */
+/** Hoja "Nuevo ejercicio": nombre (sugiere los del catálogo y completa el resto), series y repeticiones. `onAdd(name, sets, reps, template)`. */
 export function openAddExerciseSheet(onAdd) {
   const f = { name: "", sets: 3, reps: "12" };
   const sets = h("span", { class: "v", text: "3" });
   const add = h("button", { class: "btn-primary", type: "button", text: "Agregar ejercicio", disabled: true });
   const name = h("input", { class: "field", type: "text", placeholder: "Ej: Press banca", autocomplete: "off", "aria-label": "Nombre" });
   const reps = h("input", { class: "field", type: "text", value: "12", placeholder: "12, 8-10, 1 min", autocomplete: "off", "aria-label": "Repeticiones" });
-  name.addEventListener("input", () => { f.name = name.value.trim(); add.disabled = !f.name; });
+  const names = h("datalist", { id: "catalogo" }, ...state.exerciseCatalog.map((t) => h("option", { value: t.name })));
+  const fromCatalog = () => state.exerciseCatalog.find((t) => t.name.toLowerCase() === f.name.toLowerCase());
+  name.setAttribute("list", "catalogo");
+  name.addEventListener("input", () => {
+    f.name = name.value.trim();
+    add.disabled = !f.name;
+    const t = fromCatalog();
+    if (t) { setSets(t.defaultSets); reps.value = f.reps = t.defaultReps; }
+  });
   reps.addEventListener("input", () => { f.reps = reps.value; });
   const setSets = (n) => { f.sets = Math.max(1, n); sets.textContent = String(f.sets); };
   const { close } = openSheet((close) => ({
     header: sheetHeader("Nuevo ejercicio", close),
     body: h("div", { class: "form" },
-      h("label", {}, eyebrow("Nombre"), name),
+      h("label", {}, eyebrow("Nombre"), name, names),
       h("label", {}, eyebrow("Series"), h("div", { class: "hbox" }, h("span", { text: "Series" }), h("div", { class: "stepper" },
         h("button", { type: "button", "aria-label": "Menos series", onclick: () => setSets(f.sets - 1) }, icon("minus", 13)), sets,
         h("button", { type: "button", "aria-label": "Más series", onclick: () => setSets(f.sets + 1) }, icon("plus", 13))))),
       h("label", {}, eyebrow("Repeticiones o tiempo"), reps)),
     footer: h("div", { class: "sheet-foot" }, add),
   }), { full: true });
-  add.addEventListener("click", () => { onAdd(f.name, f.sets, f.reps.trim() || "12"); close(); });
+  add.addEventListener("click", () => { onAdd(f.name, f.sets, f.reps.trim() || "12", fromCatalog()); close(); });
   setTimeout(() => name.focus(), 350);
 }
 
