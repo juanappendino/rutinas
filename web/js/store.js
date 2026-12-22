@@ -2,7 +2,7 @@
 // Modelo (igual al de la app iOS): rutinas → grupos musculares → ejercicios; sesiones con logs por id de ejercicio.
 import { DEFAULT_ROUTINES, EXERCISE_LIBRARY } from "./defaults.js";
 import {
-  activeRoutines, allExercises, buildSummary, completedSetIndices, findRoutine, nextWorkout, todayRoutine,
+  allExercises, buildSummary, findRoutine, isStaleSession, nextWorkout, routineName, setsOf,
 } from "./logic.js";
 import { firstInt, storage, uuid } from "./util.js";
 
@@ -80,9 +80,23 @@ export function normalize() {
   if (missing.length) state.exerciseCatalog.push(...missing);
   if (!state.routines.length) state.routines = defaultRoutines();
   else migrateDescriptions();
-  if (state.activeSession && !state.routines.some((r) => r.dayNumber === state.activeSession.dayNumber && r.variant === state.activeSession.variant)) {
-    state.activeSession = null;   // la rutina de una sesión en curso ya no existe
-  }
+  if (state.activeSession && !findRoutine(state.routines, state.activeSession)) state.activeSession = null;   // la rutina de una sesión en curso ya no existe
+  for (const s of state.history) nameSession(s);
+}
+
+/**
+ * Guarda en la sesión cómo se llamaban su rutina y sus ejercicios, para que el historial se siga leyendo si después se borran o se
+ * cambian. Una sesión vieja que lo recibe cuenta como editada (t = 1) para que la versión con nombres gane al sincronizar.
+ */
+function nameSession(s) {
+  if (!s.isCompleted || s.names) return;
+  const r = findRoutine(state.routines, s);
+  if (!r) return;
+  s.routineID = r.id;
+  s.routineName = routineName(r);
+  s.names = {};
+  for (const g of r.muscleGroups) for (const e of g.exercises) if (s.completedSetsLog[e.id]?.length) s.names[e.id] = { name: e.name, group: g.name };
+  s.t = Math.max(s.t ?? 0, 1);
 }
 
 function migrateDescriptions() {
@@ -137,6 +151,7 @@ export function replaceState(next) {
   const now = Date.now();
   state = { ...emptyState(), ...next };
   // Lo que se importa gana sobre cualquier copia sincronizada, y lo que ya no está se da de baja para que no vuelva.
+  state.flags = { ...previous.flags, ...next.flags };   // lo que ya se hizo una vez en este dispositivo no se repite por importar
   state.bajas = { routines: { ...previous.bajas?.routines }, sessions: { ...previous.bajas?.sessions }, templates: { ...previous.bajas?.templates } };
   for (const r of state.routines) r.t = now;
   const keep = { routines: new Set(state.routines.map((r) => r.id)), sessions: new Set(state.history.map((x) => x.id)) };
@@ -157,8 +172,8 @@ export function applyRemote(patch) {
   const a = state.activeSession;
   const routines = [...(patch.routines ?? state.routines)];
   // Si otro dispositivo borró la rutina de una sesión en curso, se conserva hasta que termine
-  if (a && !routines.some((r) => r.dayNumber === a.dayNumber && r.variant === a.variant)) {
-    const mine = state.routines.find((r) => r.dayNumber === a.dayNumber && r.variant === a.variant);
+  if (a && !findRoutine(routines, a)) {
+    const mine = findRoutine(state.routines, a);
     if (mine) routines.push(mine);
   }
   state = { ...state, ...patch, routines };
@@ -186,9 +201,47 @@ export function newSession(routine) {
   const now = Date.now();
   return {
     id: uuid(), date: now, startedAt: now, dayNumber: routine.dayNumber, variant: routine.variant,
+    routineID: routine.id, routineName: routineName(routine),
     completedExerciseIDs: [], weightLog: {}, completedSetsLog: {}, isCompleted: false,
-    setTypeLog: {}, repsLog: {}, timeLog: {}, distanceLog: {}, lastSetAt: null,
+    setTypeLog: {}, repsLog: {}, timeLog: {}, distanceLog: {}, setsLog: {}, lastSetAt: null,
+    focusID: null,   // ejercicio en curso (solo mientras dura la sesión)
   };
+}
+
+/** Los valores "de todo el ejercicio" (los que usan el historial, los récords y la app iOS) salen de la mejor serie. */
+function aggregate(s, key) {
+  const sets = setsOf(s, key);
+  const best = sets.reduce((a, b) => (!a || (b.kg ?? 0) > (a.kg ?? 0) || ((b.kg ?? 0) === (a.kg ?? 0) && (b.reps ?? 0) > (a.reps ?? 0)) ? b : a), null);
+  const put = (log, v) => { if (v != null) log[key] = v; else delete log[key]; };
+  const top = (f) => { const v = sets.map((x) => x[f]).filter((x) => x != null); return v.length ? Math.max(...v) : null; };
+  put(s.weightLog, best?.kg);
+  if (best?.reps != null || !sets.length) put(s.repsLog, best?.reps);
+  put(s.timeLog, top("secs"));
+  put(s.distanceLog, top("km"));
+}
+
+/** Reemplaza las series de un ejercicio en una sesión: sets = [{kg, reps, secs, km}] en orden. */
+export function replaceSets(s, key, sets) {
+  s.setsLog ??= {};
+  s.completedSetsLog[key] = sets.map((_, i) => i);
+  s.setsLog[key] = Object.fromEntries(sets.map((x, i) => [i, cleanSet(x)]));
+  aggregate(s, key);
+}
+
+const cleanSet = (x) => Object.fromEntries(["kg", "reps", "secs", "km"].filter((k) => x[k] != null && Number.isFinite(x[k])).map((k) => [k, x[k]]));
+
+function writeSet(a, exercise, index, values) {
+  const key = exercise.id;
+  a.setsLog ??= {};
+  // Una sesión empezada con una versión anterior no tiene series propias: se completan con el valor que compartían
+  a.setsLog[key] ??= Object.fromEntries(setsOf(a, key).map(({ i, ...x }) => [i, x]));
+  const indices = new Set(a.completedSetsLog[key] ?? []);
+  if (values) { a.setsLog[key][index] = cleanSet(values); indices.add(index); a.lastSetAt = Date.now(); a.focusID = key; }
+  else { delete a.setsLog[key][index]; indices.delete(index); }
+  a.completedSetsLog[key] = [...indices].sort((x, y) => x - y);
+  aggregate(a, key);
+  a.completedExerciseIDs = a.completedExerciseIDs.filter((id) => id !== key);
+  if (indices.size >= exercise.sets) a.completedExerciseIDs.push(key);
 }
 
 export function startWorkout() {
@@ -202,42 +255,32 @@ export function overrideNextRoutine(routine) {
   commit((s) => { s.manualOverrideID = routine.id; });
 }
 
-/** Registra una serie (equivale a logSet de la app). `weight/reps/time/distance` pueden ser null. */
+/** Elige el ejercicio en curso. */
+export function focusExercise(id) {
+  commit((s) => { if (s.activeSession) s.activeSession.focusID = id; });
+}
+
+/** Registra (o corrige) una serie. `weight/reps/time/distance` pueden ser null. */
 export function logSet(index, exercise, { type, weight = null, reps = null, time = null, distance = null }) {
   commit((s) => {
     const a = s.activeSession;
     if (!a) return;
     const key = exercise.id;
-    if (weight != null) a.weightLog[key] = weight;
     a.setTypeLog[key] = type;
-    if (reps != null) a.repsLog[key] = reps;
-    else if (a.repsLog[key] == null) a.repsLog[key] = firstInt(exercise.reps, 10);
-    if (time != null) a.timeLog[key] = time;
-    if (distance != null) a.distanceLog[key] = distance;
-    a.lastSetAt = Date.now();
-    const indices = new Set(a.completedSetsLog[key] ?? []);
-    indices.add(index);
-    if (indices.size === exercise.sets && !a.completedExerciseIDs.includes(exercise.id)) a.completedExerciseIDs.push(exercise.id);
-    a.completedSetsLog[key] = [...indices].sort((x, y) => x - y);
+    if (reps == null && a.repsLog[key] == null) a.repsLog[key] = firstInt(exercise.reps, 10);
+    writeSet(a, exercise, index, { kg: weight, reps, secs: time, km: distance });
   });
 }
 
-/** Marca o desmarca una serie sin pedir datos (hereda los de la anterior). */
+/** Marca una serie con los mismos datos que la anterior, o la desmarca. */
 export function toggleSet(index, exercise) {
   commit((s) => {
     const a = s.activeSession;
     if (!a) return;
-    const key = exercise.id;
-    const indices = new Set(a.completedSetsLog[key] ?? []);
-    if (indices.has(index)) {
-      indices.delete(index);
-      a.completedExerciseIDs = a.completedExerciseIDs.filter((id) => id !== exercise.id);
-    } else {
-      indices.add(index);
-      a.lastSetAt = Date.now();
-      if (indices.size === exercise.sets && !a.completedExerciseIDs.includes(exercise.id)) a.completedExerciseIDs.push(exercise.id);
-    }
-    a.completedSetsLog[key] = [...indices].sort((x, y) => x - y);
+    const done = setsOf(a, exercise.id);
+    if (done.some((x) => x.i === index)) { writeSet(a, exercise, index, null); return; }
+    const { i, ...values } = done.filter((x) => x.i < index).at(-1) ?? done[0] ?? {};
+    writeSet(a, exercise, index, values);
   });
 }
 
@@ -245,10 +288,16 @@ export function toggleSet(index, exercise) {
 export function finishWorkout() {
   const a = state.activeSession;
   if (!a) return null;
-  const finished = { ...a, isCompleted: true, date: Date.now() };
+  // Una sesión que quedó abierta se guarda con la fecha de su última serie, no con la del día en que se cierra
+  const { focusID, ...rest } = structuredClone(a);
+  const finished = { ...rest, isCompleted: true, date: isStaleSession(a) ? a.lastSetAt ?? a.startedAt : Date.now() };
+  const routine = findRoutine(state.routines, a);
+  for (const [id, sets] of Object.entries(finished.completedSetsLog)) if (!sets.length) delete finished.completedSetsLog[id];
+  finished.completedExerciseIDs = allExercises(routine).filter((e) => (finished.completedSetsLog[e.id]?.length ?? 0) >= e.sets).map((e) => e.id);
+  nameSession(finished);
   const summary = buildSummary(state, finished);
   commit((s) => {
-    s.history.unshift(finished);
+    s.history = [finished, ...s.history].sort((x, y) => y.date - x.date);
     s.activeSession = null;
   });
   return summary;
@@ -300,7 +349,7 @@ export function reorderActiveRoutines(ids) {
 
 export function addRoutine(routine) {
   commit((s) => {
-    const maxDay = Math.max(0, ...s.routines.map((r) => r.dayNumber));
+    const maxDay = Math.max(0, ...s.routines.map((r) => r.dayNumber), ...s.history.map((x) => x.dayNumber));   // no reutiliza el número de una rutina borrada
     s.routines.push({ ...routine, dayNumber: maxDay + 1, isArchived: false, t: Date.now() });
   });
 }
@@ -370,14 +419,3 @@ export function routineFromTemplates(name, templates) {
   const groups = [...byTag.keys()].sort().map((tag) => ({ id: uuid(), name: tag, exercises: byTag.get(tag).map(templateToExercise) }));
   return { id: uuid(), dayNumber: 0, variant: "", name: name.trim(), isArchived: false, muscleGroups: groups };
 }
-
-// ---- Selectores cómodos para las vistas
-
-export const selectors = {
-  today: () => todayRoutine(state),
-  next: () => nextWorkout(state),
-  active: () => activeRoutines(state.routines),
-  doneSets: (exercise) => completedSetIndices(state, exercise).size,
-  routineOf: (session) => findRoutine(state.routines, session),
-  exercisesOf: (routine) => allExercises(routine),
-};

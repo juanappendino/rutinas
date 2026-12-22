@@ -1,8 +1,9 @@
 // Pestaña LOG (Historial): progreso y logros, ejercicios con su última carga, y sesiones por mes.
-import { h, fmt1, pad2, dayMonthLabel, longDayLabel, mmss, trim1 } from "../util.js";
+import { h, fmtKg, pad2, dayMonthLabel, longDayLabel, trim1 } from "../util.js";
 import { icon } from "../icons.js";
 import { pageHeader, iconBtn, segmented, rule, emptyArchive, eyebrow, openSheet, sheetHeader, confirmAlert, toast } from "../ui.js";
-import { state, deleteSession, updateSession } from "../store.js";
+import { state, deleteSession, replaceSets, updateSession } from "../store.js";
+import { setLabel, setsLabel } from "../entreno.js";
 import * as L from "../logic.js";
 import { openDataMenu } from "./datos.js";
 import { hasSpace, onSyncChange, syncInfo } from "../sync.js";
@@ -34,7 +35,7 @@ function progreso() {
   const best = L.bestStreak(state.history);
 
   const card = h("div", { class: `streak${streak > 0 ? " on" : ""}` });
-  card.append(h("div", { class: "top" }, eyebrow("Racha actual", streak > 0 ? "accent" : ""), best > 0 ? h("span", { class: "rec", text: `RÉCORD · ${best} DÍAS` }) : null));
+  card.append(h("div", { class: "top" }, eyebrow("Racha actual", streak > 0 ? "accent" : ""), best > 0 ? h("span", { class: "rec", text: `RÉCORD · ${best} ${best === 1 ? "DÍA" : "DÍAS"}` }) : null));
   if (streak > 0) {
     card.append(h("div", { class: "big" }, h("b", { text: String(streak) }), h("div", {}, h("b", { text: streak === 1 ? "DÍA" : "DÍAS" }), h("span", { text: streak === 1 ? "seguido" : "seguidos" }))));
   } else {
@@ -65,7 +66,7 @@ function progreso() {
     wrap.append(h("div", { class: "stat-pad section" }, rule("Récords"),
       h("div", { class: "list" }, ...records.map((r) => h("a", { class: "erow-link", href: `#/ejercicio/${r.id}` },
         h("div", { class: "mid" }, h("div", { class: "n", text: r.name }), h("div", { class: "m", text: dayMonthLabel(r.date) })),
-        h("span", { class: "rec-kg" }, fmt1(r.kg), h("small", { text: " kg" })),
+        h("span", { class: "rec-kg" }, fmtKg(r.kg), h("small", { text: " kg" })),
         h("span", { class: "chev" }, icon("chevron-right", 14)))))));
   }
 
@@ -107,7 +108,7 @@ function exerciseLink(ex) {
   const kg = L.lastWeight(state, ex);
   const trend = kg != null ? L.weightTrend(state, ex) : null;
   return h("a", { class: "erow-link", href: `#/ejercicio/${ex.id}` },
-    h("div", { class: "mid" }, h("div", { class: "n", text: ex.name }), kg != null ? h("div", { class: "m", text: `${fmt1(kg)} KG` }) : h("div", { class: "m none", text: "SIN REGISTROS" })),
+    h("div", { class: "mid" }, h("div", { class: "n", text: ex.name }), kg != null ? h("div", { class: "m", text: `${fmtKg(kg)} KG` }) : h("div", { class: "m none", text: "SIN REGISTROS" })),
     trend ? h("span", { class: `trend ${trend}`, text: { up: "↑", flat: "→", down: "↓" }[trend] }) : null,
     h("span", { class: "chev" }, icon("chevron-right", 14)));
 }
@@ -126,33 +127,26 @@ function sesiones() {
 }
 
 function sessionRow(s, i) {
-  const routine = L.findRoutine(state.routines, s);
   const label = `DÍA ${s.dayNumber}${s.variant}`;
-  const groups = routine ? routine.muscleGroups.map((g) => g.name).join(" · ") : "";
+  const sets = Object.values(s.completedSetsLog).reduce((n, x) => n + x.length, 0);
+  const groups = L.sessionGroups(state.routines, s).map((g) => g.name).join(" · ");
   return h("button", { class: "sess", type: "button", onclick: () => openSessionDetail(s) },
     h("span", { class: "i", text: pad2(i + 1) }),
     h("div", { class: "mid" }, h("div", { class: "n", text: L.sessionName(state.routines, s) }), h("div", { class: "m", text: groups ? `${label} · ${groups}` : label })),
-    h("div", { class: "d" }, h("b", { text: dayMonthLabel(s.date) }), h("span", { text: `${s.completedExerciseIDs.length} EJ` })));
+    h("div", { class: "d" }, h("b", { text: dayMonthLabel(s.date) }), h("span", { text: `${sets} ${sets === 1 ? "SERIE" : "SERIES"}` })));
 }
 
 function openSessionDetail(s) {
-  const routine = L.findRoutine(state.routines, s);
   const isTime = (ex) => s.setTypeLog[ex.id] === "time" || (s.timeLog[ex.id] != null && s.repsLog[ex.id] == null);
   const rows = [];
-  for (const group of routine?.muscleGroups ?? []) {
+  for (const group of L.sessionGroups(state.routines, s)) {
     for (const ex of group.exercises) {
-      const sets = s.completedSetsLog[ex.id]?.length ?? 0;
-      if (!sets) continue;
-      const parts = [`${sets} ${sets === 1 ? "serie" : "series"}`];
-      if (isTime(ex)) {
-        if (s.timeLog[ex.id] != null) parts.push(mmss(s.timeLog[ex.id]));
-        if (s.distanceLog[ex.id] != null) parts.push(`${trim1(s.distanceLog[ex.id])} km`);
-      } else {
-        if (s.weightLog[ex.id]) parts.push(`${fmt1(s.weightLog[ex.id])} kg`);
-        if (s.repsLog[ex.id] != null) parts.push(`${s.repsLog[ex.id]} reps`);
-      }
+      const sets = L.setsOf(s, ex.id);
+      if (!sets.length) continue;
+      const text = `${sets.length} ${sets.length === 1 ? "serie" : "series"}`;
+      const detail = sets.length === 1 ? `${text} · ${setLabel(sets[0])}` : new Set(sets.map((x) => JSON.stringify({ ...x, i: 0 }))).size > 1 ? `${text} · ${setsLabel(sets)}` : setsLabel(sets);
       rows.push(h("button", { class: "erow-link", type: "button", "aria-label": `Corregir ${ex.name}`, onclick: () => { sheet.close(); editExercise(s, ex, isTime(ex)); } },
-        h("div", { class: "mid" }, h("div", { class: "n", text: ex.name }), h("div", { class: "m", text: parts.join(" · ") })),
+        h("div", { class: "mid" }, h("div", { class: "n", text: ex.name }), h("div", { class: "m", text: detail })),
         h("span", { class: "chev" }, icon("pencil", 14))));
     }
   }
@@ -166,42 +160,35 @@ function openSessionDetail(s) {
   }));
 }
 
-/** Corrige lo registrado de un ejercicio en una sesión ya terminada. */
+/** Corrige lo registrado de un ejercicio en una sesión ya terminada, serie por serie. */
 function editExercise(s, ex, time) {
-  const num = (v) => (v === "" || v == null ? null : Number(String(v).replace(",", ".")));
-  const field = (label, value, attrs = {}) => {
-    const input = h("input", { class: "field", type: "text", inputmode: "decimal", autocomplete: "off", value: value ?? "", "aria-label": label, ...attrs });
-    return { input, el: h("label", {}, eyebrow(label), input) };
+  const field = (label, value, mode = "decimal") => h("input", { class: "field", type: "text", inputmode: mode, autocomplete: "off", value: value ?? "", "aria-label": label });
+  const HEAD = time ? ["Min", "Seg", "Km"] : ["Kg", "Reps"];
+  const rowOf = (x = {}) => (time
+    ? [field("Minutos", x.secs != null ? Math.floor(x.secs / 60) : "", "numeric"), field("Segundos", x.secs != null ? Math.round(x.secs % 60) : "", "numeric"), field("Distancia (km)", x.km != null ? trim1(x.km) : "")]
+    : [field("Peso (kg)", x.kg ? fmtKg(x.kg) : ""), field("Repeticiones", x.reps, "numeric")]);
+  const rows = L.setsOf(s, ex.id).map(rowOf);
+  const grid = h("div", {});
+  const paint = () => grid.replaceChildren(
+    h("div", { class: `setrow head${time ? " three" : ""}` }, h("span"), ...HEAD.map((t) => eyebrow(t)), h("span")),
+    ...rows.map((inputs, i) => h("div", { class: `setrow${time ? " three" : ""}` }, h("span", { class: "n", text: String(i + 1) }), ...inputs,
+      h("button", { class: "iconbtn sm", type: "button", "aria-label": `Quitar serie ${i + 1}`, disabled: rows.length === 1, onclick: () => { rows.splice(i, 1); paint(); } }, icon("x", 13)))),
+    h("button", { class: "add-line", type: "button", onclick: () => { rows.push(rowOf(read(rows.at(-1)))); paint(); } }, icon("plus", 12), "Agregar serie"));
+  const num = (input) => { const v = input.value.trim().replace(",", "."); return v === "" ? null : Number(v); };
+  const read = (inputs) => {
+    const [a, b, c] = inputs.map(num);
+    return time ? { secs: a == null && b == null ? null : (a ?? 0) * 60 + (b ?? 0), km: c || null } : { kg: a || null, reps: b == null ? null : Math.round(b) };
   };
-  const kg = field("Peso (kg)", s.weightLog[ex.id] ? trim1(s.weightLog[ex.id]) : "");
-  const reps = field("Repeticiones", s.repsLog[ex.id] ?? "", { inputmode: "numeric" });
-  const mins = field("Minutos", s.timeLog[ex.id] != null ? Math.floor(s.timeLog[ex.id] / 60) : "", { inputmode: "numeric" });
-  const secs = field("Segundos", s.timeLog[ex.id] != null ? Math.round(s.timeLog[ex.id] % 60) : "", { inputmode: "numeric" });
-  const dist = field("Distancia (km)", s.distanceLog[ex.id] != null ? trim1(s.distanceLog[ex.id]) : "");
+  paint();
   const save = h("button", { class: "btn-primary", type: "button", text: "Guardar cambios" });
   const { close } = openSheet((close) => ({
     header: sheetHeader(ex.name, close, { eyebrowText: `Corregir · ${longDayLabel(s.date)}`, tight: true }),
-    body: h("div", { class: "form" }, ...(time
-      ? [h("div", { class: "twocol flat" }, mins.el, secs.el), dist.el]
-      : [kg.el, reps.el])),
+    body: h("div", { class: "form" }, grid),
     footer: h("div", { class: "sheet-foot" }, save),
   }));
   save.addEventListener("click", () => {
-    const bad = [kg, reps, mins, secs, dist].some((f) => f.input.value !== "" && !Number.isFinite(num(f.input.value)));
-    if (bad) { toast("Revisá los números: alguno no es válido."); return; }
-    updateSession(s.id, (x) => {
-      if (time) {
-        const t = (num(mins.input.value) ?? 0) * 60 + (num(secs.input.value) ?? 0);
-        if (mins.input.value !== "" || secs.input.value !== "") x.timeLog[ex.id] = t;
-        const d = num(dist.input.value);
-        if (d == null) delete x.distanceLog[ex.id]; else x.distanceLog[ex.id] = d;
-      } else {
-        const w = num(kg.input.value);
-        if (w == null || w === 0) delete x.weightLog[ex.id]; else x.weightLog[ex.id] = w;
-        const r = num(reps.input.value);
-        if (r != null) x.repsLog[ex.id] = Math.round(r);
-      }
-    });
+    if (rows.flat().some((i) => { const v = num(i); return v != null && !(Number.isFinite(v) && v >= 0); })) { toast("Revisá los números: alguno no es válido."); return; }
+    updateSession(s.id, (x) => replaceSets(x, ex.id, rows.map(read)));
     close();
     toast("Sesión corregida");
   });

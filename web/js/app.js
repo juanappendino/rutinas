@@ -2,13 +2,16 @@
 import { $, h } from "./util.js";
 import { icon } from "./icons.js";
 import { load, state, subscribe, saveNow } from "./store.js";
+import { isStaleSession } from "./logic.js";
 import { hoyView, setRerender } from "./views/hoy.js";
 import { rutinasView } from "./views/rutinas.js";
 import { rutinaView } from "./views/rutina.js";
 import { logView } from "./views/log.js";
 import { ejercicioView } from "./views/ejercicio.js";
 import { onboardingView } from "./views/onboarding.js";
-import { unlockAudio } from "./timers.js";
+import { clearTimers, restoreTimers, unlockAudio } from "./timers.js";
+import { timerBar } from "./views/reloj.js";
+import "./entreno.js";   // conecta el fin de una serie cronometrada con el registro
 import { closeAllSheets } from "./ui.js";
 import { startSync, parseCode } from "./sync.js";
 import { askJoin } from "./views/sincro.js";
@@ -65,10 +68,19 @@ function render() {
     : route.name === "rutina" ? rutinaView(route.id, ctx)
     : route.name === "log" ? logView(ctx)
     : ejercicioView(route.id);
+  if (route.name !== "hoy" && state.activeSession) addClock(view);
   mount(view, route, keep);
   for (const a of tabbar.querySelectorAll("a")) {
     if (a.dataset.tab === route.tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
+}
+
+/** Con una sesión en curso el reloj se ve también en las otras pestañas. */
+function addClock(view) {
+  const clock = timerBar();
+  const destroy = view.destroy;
+  view.dock = h("div", { class: "dock dock-stack" }, clock.el);
+  view.destroy = () => { clock.destroy(); destroy?.(); };
 }
 
 function scheduleRender() {
@@ -95,9 +107,11 @@ function handleInvite() {
   return true;
 }
 window.addEventListener("hashchange", () => { if (!handleInvite()) { closeAllSheets(); render(); } });
-document.addEventListener("pointerdown", unlockAudio, { once: true });
+// iOS solo acepta activar el audio al soltar el dedo, y lo vuelve a suspender al salir de la app: se intenta en cada toque
+for (const type of ["touchend", "click", "keydown"]) document.addEventListener(type, unlockAudio, { capture: true, passive: true });
 window.addEventListener("pagehide", saveNow);
 startSync();
+if (state.activeSession && !isStaleSession(state.activeSession)) restoreTimers(); else clearTimers();
 render();
 startComeback();
 // Pide al navegador que no borre los datos si hace falta liberar espacio
@@ -105,5 +119,8 @@ try { navigator.storage?.persist?.(); } catch { /* sin soporte */ }
 handleInvite();
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
-  navigator.serviceWorker.register("sw.js").catch(() => { /* sin offline: la app anda igual con conexión */ });
+  // La primera vez la página se cargó antes que el service worker: se le pasa lo que ya se bajó para que quede disponible sin conexión
+  const loaded = () => ["./", ...performance.getEntriesByType("resource").map((r) => r.name).filter((u) => u.startsWith(location.origin) && !u.includes("/api/"))];
+  navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready).then((reg) => reg.active?.postMessage({ keep: loaded() }))
+    .catch(() => { /* sin offline: la app anda igual con conexión */ });
 }

@@ -4,30 +4,69 @@ import { addDays, firstInt, sameMonth, sameWeek, startOfDay, startOfWeek, MESES 
 
 export const DAY_NAMES = { 1: "Impulso", 2: "Explosión", 3: "Ancla", 4: "Tensión", 5: "Raíz", 6: "Tierra" };
 
+const plain = (t) => String(t).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+
 /** Nombre visible de una rutina: el propio, o el de la plantilla (días 1-6), o "Día N". */
 export const routineName = (r) => (r.name && r.name.trim()) || DAY_NAMES[r.dayNumber] || `Día ${r.dayNumber}`;
 
-export const findRoutine = (routines, session) =>
-  routines.find((r) => r.dayNumber === session.dayNumber && r.variant === session.variant) ?? null;
+/**
+ * La rutina de una sesión. Las sesiones nuevas guardan `routineID` y `routineName`; las viejas solo el día y la variante, y un día se
+ * puede reutilizar: por eso, si la sesión sabe cómo se llamaba su rutina, el día solo alcanza cuando el nombre coincide.
+ */
+export function findRoutine(routines, session) {
+  if (session.routineID) {
+    const r = routines.find((x) => x.id === session.routineID);
+    if (r) return r;
+  }
+  const r = routines.find((x) => x.dayNumber === session.dayNumber && x.variant === session.variant) ?? null;
+  return r && session.routineName && plain(routineName(r)) !== plain(session.routineName) ? null : r;
+}
 
-/** Nombre de la rutina a la que pertenece una sesión (si la rutina ya no existe, el de la plantilla). */
+/** Nombre de la rutina a la que pertenece una sesión (si ya no existe, el que tenía al entrenar o el de la plantilla). */
 export const sessionName = (routines, session) => {
   const r = findRoutine(routines, session);
-  return r ? routineName(r) : DAY_NAMES[session.dayNumber] || `Día ${session.dayNumber}`;
+  return r ? routineName(r) : session.routineName || DAY_NAMES[session.dayNumber] || `Día ${session.dayNumber}`;
 };
 
 export const allExercises = (routine) => (routine ? routine.muscleGroups.flatMap((g) => g.exercises) : []);
 export const activeRoutines = (routines) => routines.filter((r) => !r.isArchived);
 export const completedHistory = (history) => history.filter((s) => s.isCompleted);
+
+/**
+ * Ejercicios de una sesión, agrupados: los de su rutina y, si alguno se borró después, el nombre que quedó guardado en la sesión.
+ * [{name, exercises: [{id, name, ...}]}]
+ */
+export function sessionGroups(routines, session) {
+  const groups = (findRoutine(routines, session)?.muscleGroups ?? []).map((g) => ({ name: g.name, exercises: [...g.exercises] }));
+  const known = new Set(groups.flatMap((g) => g.exercises.map((e) => e.id)));
+  for (const [id, n] of Object.entries(session.names ?? {})) {
+    if (known.has(id)) continue;
+    let g = groups.find((x) => plain(x.name) === plain(n.group));
+    if (!g) { g = { name: n.group, exercises: [] }; groups.push(g); }
+    g.exercises.push({ id, name: n.name, sets: session.completedSetsLog[id]?.length || 3, reps: String(session.repsLog[id] ?? "12"), description: "", templateID: null });
+  }
+  return groups;
+}
+const sessionExercises = (routines, session) => sessionGroups(routines, session).flatMap((g) => g.exercises);
 const byDateDesc = (a, b) => b.date - a.date;
 
 // ---- Tipo de serie
 
-/** Infiere el tipo a partir del campo reps del ejercicio ("10 min", "30 seg", "45s" → time). */
-export function inferSetType(reps) {
-  const lower = String(reps ?? "").toLowerCase();
-  return lower.includes("min") || lower.includes("seg") || lower.endsWith("s") ? "time" : "weightReps";
+/** Segundos que pide el campo reps ("10 min" → 600, "30 seg c/lado" → 30, "45s", "1:30"), o null si son repeticiones ("12 reps"). */
+export function targetSeconds(reps) {
+  const t = plain(reps ?? "");
+  const clock = /(\d+):([0-5]\d)/.exec(t);
+  if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+  const unit = (re) => { const m = re.exec(t); return m ? parseFloat(m[1].replace(",", ".")) : 0; };
+  const secs = unit(/(\d+(?:[.,]\d+)?)\s*(?:minutos?|min|m|')(?![a-z'])/) * 60 + unit(/(\d+(?:[.,]\d+)?)\s*(?:segundos?|segs?|s|")(?![a-z])/);
+  return secs > 0 ? Math.round(secs) : null;
 }
+
+/** ¿Se hace de a un lado? ("30 seg c/lado") */
+export const isPerSide = (reps) => /lado|pierna|brazo/.test(plain(reps ?? ""));
+
+/** Tipo de serie según el campo reps del ejercicio. */
+export const inferSetType = (reps) => (targetSeconds(reps) != null ? "time" : "weightReps");
 
 export function setTypeFor(state, exercise) {
   const raw = state.activeSession?.setTypeLog?.[exercise.id];
@@ -47,14 +86,15 @@ export function nextWorkout(state) {
   const done = completedHistory(state.history).sort(byDateDesc);
   if (!done.length) return active[0];
   const last = done[0];
-  const idx = active.findIndex((r) => r.dayNumber === last.dayNumber && r.variant === last.variant);
+  const lastRoutine = findRoutine(active, last);
+  const idx = lastRoutine ? active.indexOf(lastRoutine) : -1;
   return idx >= 0 ? active[(idx + 1) % active.length] : active[0];
 }
 
 export function todayRoutine(state) {
   const s = state.activeSession;
   if (!s) return nextWorkout(state);
-  return state.routines.find((r) => r.dayNumber === s.dayNumber && r.variant === s.variant) ?? nextWorkout(state);
+  return findRoutine(state.routines, s) ?? nextWorkout(state);
 }
 
 export const estimatedMinutes = (totalSets) => Math.max(30, Math.ceil((totalSets * 1.5) / 5) * 5);
@@ -68,13 +108,13 @@ function hasData(key, s) {
 /** Clave del ejercicio dentro de una sesión: 1) id exacto  2) mismo templateID  3) mismo nombre. */
 export function keyFor(routines, exercise, session) {
   if (hasData(exercise.id, session)) return exercise.id;
-  const sessionExercises = allExercises(findRoutine(routines, session));
+  const exercises = sessionExercises(routines, session);
   if (exercise.templateID) {
-    const m = sessionExercises.find((e) => e.templateID === exercise.templateID);
+    const m = exercises.find((e) => e.templateID === exercise.templateID);
     if (m && hasData(m.id, session)) return m.id;
   }
   const name = exercise.name.toLowerCase();
-  const m = sessionExercises.find((e) => e.name.toLowerCase() === name);
+  const m = exercises.find((e) => e.name.toLowerCase() === name);
   if (m && hasData(m.id, session)) return m.id;
   return null;
 }
@@ -92,6 +132,29 @@ function lastValue(state, exercise, pick) {
 export const lastWeight = (state, ex) => lastValue(state, ex, (s, k) => s.weightLog[k]);
 export const lastReps = (state, ex) => lastValue(state, ex, (s, k) => s.repsLog[k]);
 export const lastDistance = (state, ex) => lastValue(state, ex, (s, k) => s.distanceLog[k]);
+
+/** Series de un ejercicio en una sesión: [{i, kg, reps, secs, km}]. Las sesiones viejas guardaban un solo valor para todas. */
+export function setsOf(session, key) {
+  const time = session.setTypeLog?.[key] === "time" || (session.timeLog?.[key] != null && session.repsLog?.[key] == null);
+  return (session.completedSetsLog?.[key] ?? []).map((i) => {
+    const own = session.setsLog?.[key]?.[i];
+    if (own) return { i, ...own };
+    const s = { i };
+    if (time) { if (session.timeLog[key] != null) s.secs = session.timeLog[key]; if (session.distanceLog[key] != null) s.km = session.distanceLog[key]; }
+    else { if (session.weightLog[key]) s.kg = session.weightLog[key]; if (session.repsLog[key] != null) s.reps = session.repsLog[key]; }
+    return s;
+  });
+}
+
+/** Las series de la última vez que se hizo el ejercicio ([] si nunca). */
+export function lastSets(state, exercise) {
+  for (const s of completedHistory(state.history).sort(byDateDesc)) {
+    const k = keyFor(state.routines, exercise, s);
+    const sets = k ? setsOf(s, k) : [];
+    if (sets.length) return sets;
+  }
+  return [];
+}
 
 /** [{date, kg}] ascendente por fecha. */
 export function weightHistory(state, exercise) {
@@ -116,12 +179,9 @@ export function timeHistory(state, exercise) {
   return out.sort((a, b) => a.date - b.date);
 }
 
-/** "up" | "flat" | "down": compara las dos últimas cargas registradas con el id exacto del ejercicio. */
+/** "up" | "flat" | "down": compara las dos últimas cargas registradas (también si se hizo desde otra rutina). */
 export function weightTrend(state, exercise) {
-  const weights = completedHistory(state.history)
-    .filter((s) => s.weightLog[exercise.id] != null)
-    .sort((a, b) => a.date - b.date)
-    .map((s) => s.weightLog[exercise.id]);
+  const weights = weightHistory(state, exercise).map((p) => p.kg);
   if (weights.length < 2) return "flat";
   const diff = weights[weights.length - 1] - weights[weights.length - 2];
   if (diff > 0.01) return "up";
@@ -132,28 +192,44 @@ export function weightTrend(state, exercise) {
 // ---- Sesión activa
 
 export const completedSetIndices = (state, exercise) => new Set(state.activeSession?.completedSetsLog?.[exercise.id] ?? []);
-export const isExerciseCompleted = (state, exercise) => state.activeSession?.completedExerciseIDs.includes(exercise.id) ?? false;
+const doneCount = (state, exercise) => Math.min(exercise.sets, completedSetIndices(state, exercise).size);
+/** Se mira cuántas series pide hoy el ejercicio: si se cambian a mitad de la sesión, el estado sigue siendo correcto. */
+export const isExerciseCompleted = (state, exercise) => doneCount(state, exercise) >= exercise.sets;
 
 export function totalSetsOf(routine) {
   return allExercises(routine).reduce((n, e) => n + e.sets, 0);
 }
 
 export function doneSetsOf(state, routine) {
-  return allExercises(routine).reduce((n, e) => n + completedSetIndices(state, e).size, 0);
+  return allExercises(routine).reduce((n, e) => n + doneCount(state, e), 0);
 }
 
-/** Primer ejercicio con series pendientes. */
-export function nextActiveExercise(state, routine) {
-  if (!state.activeSession) return null;
-  return allExercises(routine).find((e) => completedSetIndices(state, e).size < e.sets) ?? null;
+/** Ejercicio en curso: el elegido o el último con series pendientes; si ya está completo, el siguiente pendiente (y al final, los que se saltearon). */
+export function currentExercise(state, routine) {
+  const s = state.activeSession;
+  if (!s) return null;
+  const all = allExercises(routine);
+  const from = Math.max(0, all.findIndex((e) => e.id === s.focusID));
+  return [...all.slice(from), ...all.slice(0, from)].find((e) => !isExerciseCompleted(state, e)) ?? null;
 }
+
+/** Primera serie sin hacer de un ejercicio (0 = la primera), o null si están todas. */
+export function nextSetIndex(state, exercise) {
+  const done = completedSetIndices(state, exercise);
+  for (let i = 0; i < exercise.sets; i++) if (!done.has(i)) return i;
+  return null;
+}
+
+const STALE_MS = 4 * 3_600_000;
+/** ¿La sesión en curso quedó abierta y olvidada? (4 h o más sin registrar nada) */
+export const isStaleSession = (session, now = Date.now()) => Boolean(session) && now - (session.lastSetAt ?? session.startedAt) > STALE_MS;
 
 // ---- Resumen al finalizar
 
 /** Resumen de una sesión recién terminada. `state.history` NO debe incluirla todavía (o se excluye por id). */
 export function buildSummary(state, session) {
-  const routine = findRoutine(state.routines, session);
-  const exercises = allExercises(routine);
+  const groups = sessionGroups(state.routines, session);
+  const exercises = groups.flatMap((g) => g.exercises);
   const totalSets = Object.values(session.completedSetsLog).reduce((n, a) => n + a.length, 0);
 
   let heaviest = null;
@@ -168,24 +244,23 @@ export function buildSummary(state, session) {
   const priorValues = (ex, pick) => prior.map((s) => { const k = keyFor(state.routines, ex, s); return k ? pick(s, k) : null; }).filter((v) => v != null);
   const max = (arr) => (arr.length ? Math.max(...arr) : 0);
 
+  // Récord = superar una marca anterior. La primera vez de un ejercicio no cuenta: no hay nada que superar.
+  const beats = (value, previous, eps) => previous.length > 0 && value > max(previous) + eps;
   const newPRs = [];
   for (const ex of exercises) {
     const type = session.setTypeLog[ex.id] ?? "weightReps";
     if (type === "weightReps") {
       const kg = session.weightLog[ex.id];
       if (kg == null) continue;
-      if (kg > max(priorValues(ex, (s, k) => s.weightLog[k])) + 0.01) newPRs.push({ name: ex.name, kg });
+      if (beats(kg, priorValues(ex, (s, k) => s.weightLog[k]), 0.01)) newPRs.push({ name: ex.name, value: kg, unit: "kg" });
     } else if (type === "reps") {
       const reps = session.repsLog[ex.id];
       if (reps == null) continue;
-      const sets = session.completedSetsLog[ex.id]?.length ?? 0;
-      const prevReps = max(priorValues(ex, (s, k) => s.repsLog[k]));
-      const prevSets = max(priorValues(ex, (s, k) => s.completedSetsLog[k]?.length));
-      if (reps > prevReps || sets > prevSets) newPRs.push({ name: `${ex.name} · ${reps} REPS`, kg: reps });
+      if (beats(reps, priorValues(ex, (s, k) => s.repsLog[k]), 0)) newPRs.push({ name: ex.name, value: reps, unit: "reps" });
     } else {
       const t = session.timeLog[ex.id];
       if (t == null) continue;
-      if (t > max(priorValues(ex, (s, k) => s.timeLog[k])) + 0.1) newPRs.push({ name: ex.name, kg: t });
+      if (beats(t, priorValues(ex, (s, k) => s.timeLog[k]), 0.1)) newPRs.push({ name: ex.name, value: t, unit: "time" });
     }
   }
 
@@ -193,13 +268,13 @@ export function buildSummary(state, session) {
     dayNumber: session.dayNumber,
     variant: session.variant,
     sessionDate: session.date,
-    muscleGroupNames: routine ? routine.muscleGroups.map((g) => g.name) : [],
+    muscleGroupNames: groups.map((g) => g.name),
     durationMinutes: durationMinutes(session),
     totalSets,
     completedExercises: session.completedExerciseIDs.length,
     heaviest,
     newPRs,
-    routineName: routine ? routineName(routine) : DAY_NAMES[session.dayNumber] || `Día ${session.dayNumber}`,
+    routineName: sessionName(state.routines, session),
   };
 }
 
@@ -332,8 +407,7 @@ export function weeklySessions(history, weeks = 8, now = Date.now()) {
 export function personalRecords(state, limit = 8) {
   const best = new Map();
   for (const s of completedHistory(state.history)) {
-    const routine = findRoutine(state.routines, s);
-    for (const ex of allExercises(routine)) {
+    for (const ex of sessionExercises(state.routines, s)) {
       const kg = s.weightLog[ex.id];
       if (kg == null || kg <= 0 || (s.setTypeLog[ex.id] ?? setTypeFor({ activeSession: null }, ex)) === "time") continue;
       const key = ex.name.toLowerCase();
@@ -355,9 +429,7 @@ const groupRank = (g) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? GROU
 export function favoriteExercises(state, { max = 10, perGroup = 2, minUses = 2 } = {}) {
   const stats = new Map();
   for (const s of completedHistory(state.history)) {
-    const routine = findRoutine(state.routines, s);
-    if (!routine) continue;
-    for (const group of routine.muscleGroups) {
+    for (const group of sessionGroups(state.routines, s)) {
       for (const ex of group.exercises) {
         if (!s.completedSetsLog[ex.id]?.length) continue;
         const key = ex.name.toLowerCase();

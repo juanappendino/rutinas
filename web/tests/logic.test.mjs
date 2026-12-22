@@ -83,11 +83,11 @@ test("última vez y resumen con PR", () => {
     return summary;
   };
   const first = run(60, 6);
-  assert.deepEqual(first.newPRs, [{ name: press.name, kg: 60 }]);
+  assert.deepEqual(first.newPRs, []);   // la primera vez no hay marca que superar
   const second = run(60, 4);
   assert.equal(second.newPRs.length, 0);
   const third = run(62.5, 0);
-  assert.deepEqual(third.newPRs, [{ name: press.name, kg: 62.5 }]);
+  assert.deepEqual(third.newPRs, [{ name: press.name, value: 62.5, unit: "kg" }]);
   assert.equal(third.heaviest.kg, 62.5);
   assert.equal(L.lastWeight(store.state, press), 62.5);
   assert.equal(L.lastReps(store.state, press), 8);
@@ -372,6 +372,8 @@ test("rutina «Casa»: ejercicios con descripción, tipo de serie correcto y alt
   const s = fresh();
   assert.equal(maybeAddHome(), false);                 // sin onboarding terminado no hace nada
   store.commit((st) => { st.hasOnboarded = true; });
+  assert.equal(maybeAddHome(), false);                 // ni en un dispositivo nuevo, sin historial
+  store.commit((st) => { st.history = [sessionWith(s.routines[0], ["Plancha"], 2)]; });
   const before = s.routines.length;
   assert.equal(maybeAddHome(), true);
   const casa = store.state.routines.at(-1);

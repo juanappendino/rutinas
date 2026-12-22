@@ -99,6 +99,8 @@ export function mmss(totalSeconds) {
 export const fmt1 = (n) => (Math.round(n * 10) / 10).toFixed(1);
 /** Entero si no tiene decimales; si no, un decimal ("7" / "7.5"). */
 export const trim1 = (n) => (Math.abs(n - Math.round(n)) < 1e-9 ? String(Math.round(n)) : fmt1(n));
+/** Kilos con hasta dos decimales: 50, 7.5, 21.25. */
+export const fmtKg = (n) => String(Math.round(n * 100) / 100);
 export const pad2 = (n) => String(n).padStart(2, "0");
 
 /** Primer número entero de un texto ("15 c/lado" → 15). */

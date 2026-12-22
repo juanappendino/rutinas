@@ -47,7 +47,7 @@ export const HOME_GROUPS = [
 
 /** ¿Hay que sumarla? (una vez por dispositivo; no si ya existe una rutina «Casa») */
 export function shouldAddHome(s = state) {
-  return Boolean(s.hasOnboarded && !s.flags?.[FLAG] && !s.activeSession && !s.routines.some((r) => r.name === HOME_NAME));
+  return Boolean(s.hasOnboarded && s.history.length > 0 && !s.flags?.[FLAG] && !s.activeSession && !s.routines.some((r) => r.name === HOME_NAME));
 }
 
 export function addHomeRoutine({ announce = true, makeNext = true } = {}) {
